@@ -1,15 +1,17 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { queueResult, sendResult, type Attempt } from './lib/eventQueue'
+import { RetryResults } from './components/events/RetryResults'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TrackingDisplay } from './components/TrackingDisplay'
 import { GpsTestTools } from './components/GpsTestTools'
 import { InstallGuide } from './components/InstallGuide'
-import { EventDetail, EventList, EventRanking } from './components/events/EventViews'
+import { JoinedEvents, EventDetail, EventList, EventRanking } from './components/events/EventViews'
 import { useScreenWakeLock } from './hooks/useScreenWakeLock'
 import { useWalkTracker } from './hooks/useWalkTracker'
 import { formatTime, secondsFromMinutesSeconds } from './lib/format'
 import { createUuid, legacyNickname, loadProfile, nicknameError, nicknameLength, NICKNAME_MAX_LENGTH, registerProfile, updateNickname } from './lib/profile'
 import type { Profile } from './lib/profile'
 import { getRankings, saveResult } from './lib/results'
-import { checkIsAdmin, eventErrorMessage, eventsAvailable, fixedTarget, isEventId, startEventAttempt, submitEventResult, type WalkEvent } from './lib/events'
+import { checkIsAdmin, eventErrorMessage, eventsAvailable, fixedTarget, isEventId, startEventAttempt, eventLog, type WalkEvent } from './lib/events'
 import type { ChallengeMode, ChallengeResult, DistanceFilter } from './types'
 
 type Screen = 'home' | 'profile' | 'setup' | 'tracking' | 'steps-entry' | 'result' | 'ranking' | 'events' | 'event' | 'event-ranking' | 'admin'
@@ -61,7 +63,17 @@ export default function App() {
   const [rankingEvent, setRankingEvent] = useState<{ event: WalkEvent; isAdmin: boolean } | null>(null)
   // イベントで挑戦中の場合のイベントと、サーバーで発行された挑戦ID
   const [challengeEvent, setChallengeEvent] = useState<WalkEvent | null>(null)
-  const eventAttemptId = useRef<string | null>(null)
+  const participant = useRef('')
+  const attempt = useRef<Attempt | null>(null)
+  const saving = useRef(false)
+  const starting = useRef(false)
+  const [eventVersion, setEventVersion] = useState(0)
+  const refreshAfterSend = useCallback(() => setEventVersion(v => v + 1), [])
+  const [availabilityError, setAvailabilityError] = useState(false)
+  const checkAvailability = useCallback(async () => {
+    try { setEventsEnabled(await eventsAvailable()); setAvailabilityError(false) }
+    catch (error) { setAvailabilityError(true); eventLog('availability', error) }
+  }, [])
   const swUpdateReady = useRef(false)
 
   // 新しいService Workerが有効になったら、ホーム画面にいる時だけ再読み込みして最新版を表示する
@@ -74,9 +86,16 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    // イベント用テーブルがある（migration適用済み）場合だけイベント機能を表示する
-    void eventsAvailable().then(setEventsEnabled)
-  }, [])
+    if (screen !== 'home') return
+    const check = () => { if (!document.hidden) void checkAvailability() }
+    check()
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('online', check)
+    return () => {
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('online', check)
+    }
+  }, [screen, checkAvailability])
 
   const targetDistanceM = Math.round(distanceKm * 1000)
   const tracker = useWalkTracker(Number.isFinite(targetDistanceM) ? Math.max(100, targetDistanceM) : 100, debugEnabled)
@@ -87,6 +106,8 @@ export default function App() {
     [targetMin, targetSec],
   )
   const validationMessage = inputError(distanceKm, mode, targetMin, targetSec, targetSteps)
+    ?? (challengeEvent && mode === 'time' && timeTargetSeconds > 86400 ? '目標タイムは24時間以内で入力してください。'
+      : challengeEvent && mode === 'steps' && targetSteps > 1000000 ? '目標歩数は100万歩以内で入力してください。' : null)
   // 統一目標のイベントでは目標を変更できない
   const targetLocked = Boolean(challengeEvent && fixedTarget(challengeEvent, mode))
 
@@ -107,30 +128,37 @@ export default function App() {
   }, [tracker.status, screen, mode])
 
   async function persistResult(result: ChallengeResult): Promise<void> {
+    if (saving.current) return
+    saving.current = true
     setBusy(true)
     setMessage(null)
     try {
-      if (challengeEvent && eventAttemptId.current) {
-        // イベントの記録はサーバー関数で検証・保存（同じ挑戦IDの再送は重複しない）。通常ランキングには保存しない
-        const saved = await submitEventResult({
-          attemptId: eventAttemptId.current,
+      const active = attempt.current
+      if (challengeEvent || active || participant.current) {
+        if (!challengeEvent || !active || active.eventId !== challengeEvent.id ||
+            active.mode !== result.mode || active.uid !== participant.current) throw new Error('walk_just:invalid_request')
+        const pending = queueResult({
+          ...active,
           targetDistanceM: result.targetDistanceM,
           targetValue: result.targetValue,
           actualValue: result.actualValue,
           elapsedSeconds: result.elapsedSeconds,
         })
-        setLastResult({ ...result, id: saved.id, errorValue: saved.error_value, createdAt: saved.created_at, eventId: challengeEvent.id })
+        const saved = await sendResult(pending)
+        setLastResult({ ...result, actualValue: saved.actual_value, id: saved.id, errorValue: saved.error_value, createdAt: saved.created_at, eventId: challengeEvent.id })
       } else {
         await saveResult(result)
         setLastResult(result)
       }
       setScreen('result')
     } catch (error) {
+      if (challengeEvent) eventLog('submit', error)
       commitStarted.current = false
       setMessage(challengeEvent
         ? eventErrorMessage(error, 'イベントの記録を保存できませんでした。通信状態を確認して、もう一度お試しください。')
         : '記録を保存できませんでした。通信状態を確認して、もう一度お試しください。')
     } finally {
+      saving.current = false
       setBusy(false)
     }
   }
@@ -149,6 +177,10 @@ export default function App() {
   async function commitStepsResult(): Promise<void> {
     if (!profile) return
     const steps = Number(actualSteps)
+    if (challengeEvent && steps > 1000000) {
+      setMessage('実際の歩数は100万歩以内で入力してください。')
+      return
+    }
     if (!Number.isInteger(steps) || steps <= 0) {
       setMessage('実際の歩数を1歩以上の整数で入力してください。')
       return
@@ -163,7 +195,9 @@ export default function App() {
     })
   }
 
-  function openSetup(nextMode: ChallengeMode, event: WalkEvent | null = null): void {
+  function openSetup(nextMode: ChallengeMode, event: WalkEvent | null = null, uid = ''): void {
+    participant.current = uid
+    attempt.current = null
     setChallengeEvent(event)
     const target = event ? fixedTarget(event, nextMode) : null
     if (target) {
@@ -188,20 +222,30 @@ export default function App() {
       setMessage(validationMessage)
       return
     }
-    if (busy) return
+    if (busy || starting.current) return
     setMessage(null)
-    eventAttemptId.current = null
     pendingResultId.current = createUuid()
     if (challengeEvent) {
       // タップ（ユーザー操作）の中でWake Lockを要求してから、サーバーで挑戦を開始（承認・期間・回数をDBが検証）
       wakeLock.request()
       setBusy(true)
       try {
-        eventAttemptId.current = await startEventAttempt(challengeEvent.id, mode)
+        starting.current = true
+        const uid = participant.current
+        const eventId = challengeEvent.id
+        const key = ['walk-just:start', uid, eventId, mode].join(':')
+        const request = sessionStorage.getItem(key) || createUuid()
+        sessionStorage.setItem(key, request)
+        const attemptId = await startEventAttempt(eventId, mode, uid, request)
+        attempt.current = { eventId, uid, mode, attemptId }
+        sessionStorage.removeItem(key)
+        eventLog('started ' + mode)
       } catch (error) {
+        eventLog('start', error)
         setMessage(eventErrorMessage(error))
         return
       } finally {
+        starting.current = false
         setBusy(false)
       }
     }
@@ -312,6 +356,9 @@ export default function App() {
 
   return (
     <main className="app-shell">
+      {['home', 'event', 'events'].includes(screen) && <RetryResults onSaved={refreshAfterSend} />}
+      {challengeEvent && ['tracking', 'steps-entry', 'result'].includes(screen) &&
+        <div className="event-banner">🏁 {challengeEvent.name}</div>}
       {screen === 'home' && (
         <section className="panel hero">
           <div className="home-top">
@@ -320,6 +367,8 @@ export default function App() {
           </div>
           <h1>速さじゃない。<br />ピッタリを競おう。</h1>
           <p>自分で決めた目標に、どれだけ正確に合わせられるかを競うウォーキングゲーム。</p>
+          {availabilityError && <button className="text-button" onClick={checkAvailability}>イベントを再取得</button>}
+          {eventsEnabled && <JoinedEvents onOpen={openEvent} />}
           <div className="grid">
             <button className="mode-card" onClick={() => openSetup('time', null)}><strong>⏱ TIME CHALLENGE</strong><span>目標距離と目標タイムを自分で設定</span></button>
             <button className="mode-card" onClick={() => openSetup('steps', null)}><strong>👟 STEP CHALLENGE</strong><span>目標距離と目標歩数を自分で設定</span></button>
@@ -352,22 +401,22 @@ export default function App() {
 
       {screen === 'setup' && (
         <section className="panel">
-          <button className="text-button" onClick={() => setScreen(challengeEvent ? 'event' : 'home')}>← 戻る</button>
+          <button className="text-button" disabled={busy} onClick={() => setScreen(challengeEvent ? 'event' : 'home')}>← 戻る</button>
           <div className="eyebrow">{mode === 'time' ? 'TIME CHALLENGE' : 'STEP CHALLENGE'}</div>
           <h2>{targetLocked ? '目標を確認' : '目標を設定'}</h2>
           {challengeEvent && <div className="event-banner">🏁 {challengeEvent.name}{targetLocked ? '（統一目標）' : ''}</div>}
           <div className="player-line"><span>プレイヤー</span><strong>{profile.nickname}さん</strong></div>
-          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" max="100" step="0.1" value={distanceKm} disabled={targetLocked} onChange={(event) => setDistanceKm(event.target.valueAsNumber)} /></label>
+          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" max="100" step="0.1" value={distanceKm} disabled={targetLocked || busy} onChange={(event) => setDistanceKm(event.target.valueAsNumber)} /></label>
           {mode === 'time' ? (
             <div><span className="label-title">目標タイム</span><div className="row">
-              <label className="grow">分<input type="number" inputMode="numeric" min="0" step="1" value={targetMin} disabled={targetLocked} onChange={(event) => setTargetMin(event.target.valueAsNumber)} /></label>
-              <label className="grow">秒<input type="number" inputMode="numeric" min="0" max="59" step="1" value={targetSec} disabled={targetLocked} onChange={(event) => setTargetSec(event.target.valueAsNumber)} /></label>
+              <label className="grow">分<input type="number" inputMode="numeric" min="0" max={challengeEvent ? 1440 : undefined} step="1" value={targetMin} disabled={targetLocked || busy} onChange={(event) => setTargetMin(event.target.valueAsNumber)} /></label>
+              <label className="grow">秒<input type="number" inputMode="numeric" min="0" max="59" step="1" value={targetSec} disabled={targetLocked || busy} onChange={(event) => setTargetSec(event.target.valueAsNumber)} /></label>
             </div></div>
           ) : (
-            <label>目標歩数<input type="number" inputMode="numeric" min="1" step="1" value={targetSteps} disabled={targetLocked} onChange={(event) => setTargetSteps(event.target.valueAsNumber)} /></label>
+            <label>目標歩数<input type="number" inputMode="numeric" min="1" max={challengeEvent ? 1000000 : undefined} step="1" value={targetSteps} disabled={targetLocked || busy} onChange={(event) => setTargetSteps(event.target.valueAsNumber)} /></label>
           )}
           <div className="summary"><span>今回の目標</span><strong>{Number.isFinite(distanceKm) ? distanceKm.toFixed(2) : '—'}km ／ {mode === 'time' ? formatTime(Math.max(0, timeTargetSeconds) * 1000) : `${Number.isFinite(targetSteps) ? targetSteps.toLocaleString() : '—'}歩`}</strong></div>
-          {message && <p className="error" role="alert">{message}</p>}
+          {(validationMessage || message) && <p className="error" role="alert">{validationMessage || message}</p>}
           <button className="primary" disabled={Boolean(validationMessage) || busy} onClick={() => void startChallenge()}>{busy ? '準備中…' : 'START'}</button>
         </section>
       )}
@@ -376,7 +425,7 @@ export default function App() {
 
       {screen === 'steps-entry' && (
         <section className="panel"><div className="eyebrow">GOAL!</div><h2>何歩で歩きましたか？</h2><p>目標：{targetSteps.toLocaleString()}歩</p>
-          <input className="big-input" type="number" inputMode="numeric" min="1" step="1" placeholder="実際の歩数" value={actualSteps} onChange={(event) => setActualSteps(event.target.value)} />
+          <input className="big-input" type="number" inputMode="numeric" min="1" max={challengeEvent ? 1000000 : undefined} step="1" placeholder="実際の歩数" value={actualSteps} onChange={(event) => setActualSteps(event.target.value)} />
           {message && <p className="error" role="alert">{message}</p>}
           <button className="primary" disabled={busy} onClick={() => void commitStepsResult()}>{busy ? '保存中…' : '記録する'}</button>
           {debugEnabled && <GpsTestTools mode={mode} targetDistanceM={targetDistanceM} measuredDistanceM={tracker.debugInfo.cumulativeDistanceM} elapsedMs={tracker.elapsedMs} debugInfo={tracker.debugInfo} wakeLock={wakeLock} />}
@@ -401,11 +450,11 @@ export default function App() {
 
       {screen === 'event' && eventId && (
         <EventDetail
-          key={eventId}
+          key={eventId + eventVersion}
           eventId={eventId}
           nickname={profile.nickname}
           anonymousUserId={profile.anonymousUserId}
-          onChallenge={(event, nextMode) => openSetup(nextMode, event)}
+          onChallenge={(event, nextMode, uid) => openSetup(nextMode, event, uid)}
           onRanking={(event) => void openEventRanking(event)}
           onBack={() => setScreen(eventsEnabled ? 'events' : 'home')}
         />

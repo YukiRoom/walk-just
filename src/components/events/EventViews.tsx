@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatTime } from '../../lib/format'
 import {
   eventAllowsMode, eventErrorMessage, eventModes, eventPhase, fixedTarget, getEvent, getEventRanking, getMyEntry, getMyResults,
-  joinEvent, listEvents, rankingHidden,
+  eventLog, myEvents, joinEvent, listEvents, rankingHidden,
   type EventEntry, type EventRankingRow, type EventResult, type WalkEvent,
 } from '../../lib/events'
 import type { ChallengeMode } from '../../types'
@@ -42,13 +42,70 @@ export function EventRules({ event }: { event: WalkEvent }) {
   )
 }
 
+// Clock boundaries must update even when the network is offline.
+function useRefresh(load: () => Promise<void>, boundaries: string[], poll = 0) {
+  const [, tick] = useState(0)
+  const next = boundaries.map(Date.parse).filter(t => t > Date.now()).sort((a, b) => a - b)[0]
+  useEffect(() => {
+    if (!next) return
+    const timer = window.setTimeout(() => {
+      tick(n => n + 1)
+      void load()
+    }, Math.min(2147483647, Math.max(0, next - Date.now() + 1)))
+    return () => clearTimeout(timer)
+  }, [next, load])
+
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden) { tick(n => n + 1); void load() }
+    }
+    refresh()
+    const timer = poll ? window.setInterval(refresh, poll) : undefined
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pageshow', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('pageshow', refresh)
+      window.removeEventListener('online', refresh)
+    }
+  }, [load, poll])
+}
+
+const dates = (event: WalkEvent) => [event.starts_at, event.ends_at, event.entry_deadline]
+
+export function JoinedEvents({ onOpen }: { onOpen: (id: string) => void }) {
+  const [items, setItems] = useState<Awaited<ReturnType<typeof myEvents>>>([])
+  const [error, setError] = useState(false)
+  const refresh = useCallback(async () => {
+    try { setItems(await myEvents()); setError(false) }
+    catch (e) { setError(true); eventLog('home', e) }
+  }, [])
+  useRefresh(refresh, items.flatMap(({event}) => dates(event)), items.length ? 15000 : 0)
+  const active = items.filter(({event}) => eventPhase(event) !== 'ended')
+  if (error) return <button className="text-button" onClick={refresh}>参加中イベントを再取得</button>
+  if (!active.length) return null
+  return <>
+    <h2>参加中のイベント</h2>
+    {active.map(({event, status}) => (
+      <button className="secondary full" key={event.id} onClick={() => onOpen(event.id)}>
+        🏁 {event.name} · {status === 'pending' ? '承認待ち' : eventPhase(event) === 'open' ? '挑戦画面へ' : '開催予定'}
+      </button>
+    ))}
+    <h2>通常チャレンジ</h2>
+  </>
+}
+
 export function EventList({ onOpen, onBack }: { onOpen: (event: WalkEvent) => void; onBack: () => void }) {
   const [events, setEvents] = useState<WalkEvent[] | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
-  useEffect(() => {
-    listEvents().then(setEvents).catch((error: unknown) => { setEvents([]); setMessage(eventErrorMessage(error)) })
+  const refresh = useCallback(async () => {
+    try { setEvents(await listEvents()); setMessage(null) }
+    catch (error) { setEvents([]); setMessage(eventErrorMessage(error)) }
   }, [])
+  useRefresh(refresh, (events ?? []).flatMap(dates))
 
   const visible = (events ?? []).filter((event) => eventPhase(event) !== 'ended')
   const ended = (events ?? []).filter((event) => eventPhase(event) === 'ended').slice(0, 10)
@@ -57,7 +114,7 @@ export function EventList({ onOpen, onBack }: { onOpen: (event: WalkEvent) => vo
     <section className="panel">
       <button className="text-button" onClick={onBack}>← 戻る</button>
       <div className="eyebrow">EVENTS</div>
-      <h2>イベント</h2>
+      <h2>イベント</h2><button className="text-button" onClick={refresh}>最新の状態に更新</button>
       {message && <p className="error" role="alert">{message}</p>}
       {events === null && <p className="empty">読み込み中…</p>}
       {events !== null && visible.length === 0 && !message && <p className="empty">開催中・開催予定のイベントはありません。</p>}
@@ -92,7 +149,7 @@ type DetailProps = {
   eventId: string
   nickname: string
   anonymousUserId: string
-  onChallenge: (event: WalkEvent, mode: ChallengeMode) => void
+  onChallenge: (event: WalkEvent, mode: ChallengeMode, uid: string) => void
   onRanking: (event: WalkEvent) => void
   onBack: () => void
 }
@@ -104,27 +161,41 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
 
+  const generation = useRef(0)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   const reload = useCallback(async () => {
+    const id = ++generation.current
     try {
       const loaded = await getEvent(eventId)
+      if (id !== generation.current) return
       setEvent(loaded)
       if (!loaded) return
-      const [myEntry, myResults] = await Promise.all([getMyEntry(eventId), getMyResults(eventId)])
-      setEntry(myEntry)
-      setResults(myResults)
+      const [mine, scores] = await Promise.all([getMyEntry(eventId), getMyResults(eventId)])
+      if (id !== generation.current) return
+      setEntry(mine)
+      setResults(scores)
+      setRefreshError(null)
+      eventLog('detail ' + (mine?.status ?? 'none') + ' ' + eventPhase(loaded))
     } catch (error) {
-      setEvent((current) => current ?? null)
-      setMessage(eventErrorMessage(error))
+      if (id !== generation.current) return
+      eventLog('refresh', error)
+      setEvent(current => current ?? null)
+      setRefreshError(eventErrorMessage(error))
     }
   }, [eventId])
 
-  useEffect(() => { void reload() }, [reload])
+  useRefresh(reload, event ? dates(event) : [], event && eventPhase(event) !== 'ended' ? 10000 : 0)
+  const update = <><button className="text-button" disabled={busy} onClick={() => { setMessage(null); void reload() }}>最新の状態に更新</button>
+    {refreshError && <p className="error" role="alert">{refreshError}</p>}</>
 
   async function enter(): Promise<void> {
     setBusy(true)
     setMessage(null)
     try {
-      setEntry(await joinEvent(eventId, nickname, anonymousUserId))
+      const joined = await joinEvent(eventId, nickname, anonymousUserId)
+      generation.current++
+      setEntry(joined)
+      setRefreshError(null)
     } catch (error) {
       setMessage(eventErrorMessage(error))
     } finally {
@@ -137,14 +208,14 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
     return (
       <section className="panel">
         <button className="text-button" onClick={onBack}>← 戻る</button>
-        <h2>イベントが見つかりません</h2>
+        {update}{!refreshError && <h2>イベントが見つかりません</h2>}
         {message && <p className="error" role="alert">{message}</p>}
       </section>
     )
   }
 
   const phase = eventPhase(event)
-  const entryOpen = phase !== 'ended' && Date.now() <= Date.parse(event.entry_deadline)
+  const entryOpen = phase !== 'ended' && Date.now() < Date.parse(event.entry_deadline)
 
   return (
     <section className="panel event-detail">
@@ -153,9 +224,10 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
       <div className="event-title"><h2>{event.name}</h2><PhaseBadge event={event} /></div>
       {event.description && <p className="event-description">{event.description}</p>}
       <EventRules event={event} />
+      {update}
 
       <div className="entry-box" aria-live="polite">
-        {!entry && (entryOpen ? (
+        {!entry && !refreshError && (entryOpen ? (
           <>
             <p>「<strong>{nickname}</strong>」でエントリーします。</p>
             <button className="primary" disabled={busy} onClick={() => void enter()}>{busy ? 'エントリー中…' : 'エントリーする'}</button>
@@ -176,7 +248,7 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
                 {eventModes(event).map((mode) => {
                   const done = event.attempt_policy === 'single' && results.some((result) => result.mode === mode)
                   return (
-                    <button key={mode} className="mode-card" disabled={done || !eventAllowsMode(event, mode)} onClick={() => onChallenge(event, mode)}>
+                    <button key={mode} className="mode-card" disabled={!!refreshError || done || !eventAllowsMode(event, mode)} onClick={() => onChallenge(event, mode, entry.user_id)}>
                       <strong>{mode === 'time' ? '⏱ TIME' : '👟 STEP'}で挑戦</strong>
                       <span>{done ? '挑戦済み' : event.attempt_policy === 'best' ? '何度でも挑戦できます（ベスト採用）' : '1回だけ挑戦できます'}</span>
                     </button>
