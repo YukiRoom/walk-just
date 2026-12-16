@@ -1,7 +1,7 @@
 name: Event regression tests
 on:
-  push:
-    branches: [fix/event-lifecycle-recovery]
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -41,4 +41,4 @@ jobs:
           export POSTGREST_BIN=/tmp/postgrest NODE_PATH=/tmp/pw/node_modules
           export CHROMIUM_PATH=$(node -p "require('playwright').chromium.executablePath()")
           bash tests/e2e/setup-local.sh
-          node tests/e2e/events.e2e.cjs || { tail -30 /tmp/walk-just-e2e/{postgrest,local-supabase,preview}.log; exit 1; }
+          node tests/e2e/events.e2e.cjs || { tail -n 30 /tmp/walk-just-e2e/{postgrest,local-supabase,preview}.log; exit 1; }

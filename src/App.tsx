@@ -66,6 +66,7 @@ export default function App() {
   const participant = useRef('')
   const attempt = useRef<Attempt | null>(null)
   const saving = useRef(false)
+  const [unsent, setUnsent] = useState<ChallengeResult | null>(null)
   const starting = useRef(false)
   const [eventVersion, setEventVersion] = useState(0)
   const refreshAfterSend = useCallback(() => setEventVersion(v => v + 1), [])
@@ -106,7 +107,8 @@ export default function App() {
     [targetMin, targetSec],
   )
   const validationMessage = inputError(distanceKm, mode, targetMin, targetSec, targetSteps)
-    ?? (challengeEvent && mode === 'time' && timeTargetSeconds > 86400 ? '目標タイムは24時間以内で入力してください。'
+    ?? (challengeEvent && distanceKm !== targetDistanceM / 1000 ? '距離は1m単位で入力してください。'
+      : challengeEvent && mode === 'time' && timeTargetSeconds > 86400 ? '目標タイムは24時間以内で入力してください。'
       : challengeEvent && mode === 'steps' && targetSteps > 1000000 ? '目標歩数は100万歩以内で入力してください。' : null)
   // 統一目標のイベントでは目標を変更できない
   const targetLocked = Boolean(challengeEvent && fixedTarget(challengeEvent, mode))
@@ -126,6 +128,19 @@ export default function App() {
     }
     void commitTimeResult()
   }, [tracker.status, screen, mode])
+
+  useEffect(() => {
+    if (!unsent) return
+    const resume = () => {
+      if (!document.hidden && navigator.onLine) void persistResult(unsent)
+    }
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      window.removeEventListener('online', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [unsent])
 
   async function persistResult(result: ChallengeResult): Promise<void> {
     if (saving.current) return
@@ -150,9 +165,13 @@ export default function App() {
         await saveResult(result)
         setLastResult(result)
       }
+      setUnsent(null)
       setScreen('result')
     } catch (error) {
-      if (challengeEvent) eventLog('submit', error)
+      if (challengeEvent) {
+        setUnsent(result)
+        eventLog('submit', error)
+      }
       commitStarted.current = false
       setMessage(challengeEvent
         ? eventErrorMessage(error, 'イベントの記録を保存できませんでした。通信状態を確認して、もう一度お試しください。')
@@ -196,6 +215,7 @@ export default function App() {
   }
 
   function openSetup(nextMode: ChallengeMode, event: WalkEvent | null = null, uid = ''): void {
+    setUnsent(null)
     participant.current = uid
     attempt.current = null
     setChallengeEvent(event)
@@ -241,6 +261,9 @@ export default function App() {
         sessionStorage.removeItem(key)
         eventLog('started ' + mode)
       } catch (error) {
+        if (error && typeof error === 'object' && 'message' in error && error.message === 'walk_just:invalid_request') {
+          sessionStorage.removeItem(['walk-just:start', participant.current, challengeEvent.id, mode].join(':'))
+        }
         eventLog('start', error)
         setMessage(eventErrorMessage(error))
         return
@@ -406,7 +429,7 @@ export default function App() {
           <h2>{targetLocked ? '目標を確認' : '目標を設定'}</h2>
           {challengeEvent && <div className="event-banner">🏁 {challengeEvent.name}{targetLocked ? '（統一目標）' : ''}</div>}
           <div className="player-line"><span>プレイヤー</span><strong>{profile.nickname}さん</strong></div>
-          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" max="100" step="0.1" value={distanceKm} disabled={targetLocked || busy} onChange={(event) => setDistanceKm(event.target.valueAsNumber)} /></label>
+          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" max="100" step={challengeEvent ? 0.001 : 0.1} value={distanceKm} disabled={targetLocked || busy} onChange={(event) => setDistanceKm(event.target.valueAsNumber)} /></label>
           {mode === 'time' ? (
             <div><span className="label-title">目標タイム</span><div className="row">
               <label className="grow">分<input type="number" inputMode="numeric" min="0" max={challengeEvent ? 1440 : undefined} step="1" value={targetMin} disabled={targetLocked || busy} onChange={(event) => setTargetMin(event.target.valueAsNumber)} /></label>
@@ -425,9 +448,9 @@ export default function App() {
 
       {screen === 'steps-entry' && (
         <section className="panel"><div className="eyebrow">GOAL!</div><h2>何歩で歩きましたか？</h2><p>目標：{targetSteps.toLocaleString()}歩</p>
-          <input className="big-input" type="number" inputMode="numeric" min="1" max={challengeEvent ? 1000000 : undefined} step="1" placeholder="実際の歩数" value={actualSteps} onChange={(event) => setActualSteps(event.target.value)} />
+          <input className="big-input" type="number" inputMode="numeric" min="1" max={challengeEvent ? 1000000 : undefined} step="1" placeholder="実際の歩数" value={actualSteps} disabled={!!unsent || busy} onChange={(event) => setActualSteps(event.target.value)} />
           {message && <p className="error" role="alert">{message}</p>}
-          <button className="primary" disabled={busy} onClick={() => void commitStepsResult()}>{busy ? '保存中…' : '記録する'}</button>
+          <button className="primary" disabled={busy} onClick={() => void commitStepsResult()}>{busy ? '保存中…' : unsent ? 'もう一度保存する' : '記録する'}</button>
           {debugEnabled && <GpsTestTools mode={mode} targetDistanceM={targetDistanceM} measuredDistanceM={tracker.debugInfo.cumulativeDistanceM} elapsedMs={tracker.elapsedMs} debugInfo={tracker.debugInfo} wakeLock={wakeLock} />}
         </section>
       )}

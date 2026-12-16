@@ -278,19 +278,31 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
   )
 }
 
-export function EventRanking({ event, isAdmin, initialMode, onBack }: { event: WalkEvent; isAdmin: boolean; initialMode?: ChallengeMode; onBack: () => void }) {
+export function EventRanking({ event: initialEvent, isAdmin, initialMode, onBack }: { event: WalkEvent; isAdmin: boolean; initialMode?: ChallengeMode; onBack: () => void }) {
+  const [event, setEvent] = useState(initialEvent)
   const modes = eventModes(event)
   const [mode, setMode] = useState<ChallengeMode>(initialMode && modes.includes(initialMode) ? initialMode : modes[0])
   const [rows, setRows] = useState<EventRankingRow[] | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const hidden = rankingHidden(event, isAdmin)
 
-  useEffect(() => {
-    if (hidden) return
-    setRows(null)
-    setMessage(null)
-    getEventRanking(event.id, mode).then(setRows).catch((error: unknown) => { setRows([]); setMessage(eventErrorMessage(error)) })
-  }, [event.id, mode, hidden])
+  const request = useRef(0)
+  const refresh = useCallback(async () => {
+    const id = ++request.current
+    try {
+      const latest = await getEvent(initialEvent.id)
+      if (id !== request.current) return
+      if (!latest) throw new Error('walk_just:event_not_found')
+      setEvent(latest)
+      const scores = rankingHidden(latest, isAdmin) ? [] : await getEventRanking(latest.id, mode)
+      if (id !== request.current) return
+      setRows(scores)
+      setMessage(null)
+    } catch (error) {
+      if (id === request.current) { setRows([]); setMessage(eventErrorMessage(error)) }
+    }
+  }, [initialEvent.id, mode, isAdmin])
+  useRefresh(refresh, dates(event), hidden ? 15000 : 0)
 
   return (
     <section className="panel ranking-panel">
@@ -299,10 +311,12 @@ export function EventRanking({ event, isAdmin, initialMode, onBack }: { event: W
       <h2>{event.name}</h2>
       {modes.length > 1 && (
         <div className="tabs">
-          {modes.map((item) => <button key={item} className={mode === item ? 'active' : ''} onClick={() => setMode(item)}>{item === 'time' ? 'TIME' : 'STEPS'}</button>)}
+          {modes.map((item) => <button key={item} className={mode === item ? 'active' : ''} onClick={() => { if (item !== mode) { setRows(null); setMode(item) } }}>{item === 'time' ? 'TIME' : 'STEPS'}</button>)}
         </div>
       )}
       <p className="muted ranking-caption">{mode === 'time' ? '目標タイムとの誤差' : '目標歩数との誤差'}が小さい順{event.attempt_policy === 'best' ? '（各参加者のベスト記録）' : ''}</p>
+      <button className="text-button" onClick={refresh}>最新の状態に更新</button>
+      {hidden && message && <p className="error" role="alert">{message}</p>}
       {hidden ? <p className="empty">ランキングはイベント終了後に公開されます。</p> : (
         <>
           {message && <p className="error" role="alert">{message}</p>}
