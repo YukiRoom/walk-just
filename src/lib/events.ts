@@ -104,6 +104,9 @@ export function isEventId(value: string | null): value is string {
 // ---------------------------------------------------------------- エラー表示
 
 const ERROR_MESSAGES: Record<string, string> = {
+  session_changed: '参加時とログイン状態が異なります。申し込んだブラウザ・アカウントで開いてください。',
+  invalid_request: '挑戦を確認できません。イベント詳細から状態を更新してください。',
+  storage_error: '端末に記録を保管できません。空き容量とサイトの保存設定を確認し、この画面から再試行してください。',
   not_authenticated: '参加者の認証に失敗しました。通信状態を確認して、もう一度お試しください。',
   invalid_nickname: 'ニックネームは1〜20文字で設定してください。',
   event_not_found: 'イベントが見つかりません。URLを確認してください。',
@@ -145,23 +148,44 @@ function client() {
 
 // ---------------------------------------------------------------- 機能の有無
 
-let availability: Promise<boolean> | null = null
-
-/** イベント用テーブルが存在するか（migration 未実行・Supabase未設定なら false。通常モードには影響しない） */
-export function eventsAvailable(): Promise<boolean> {
-  if (!supabase) return Promise.resolve(false)
-  availability ??= Promise.resolve(
-    supabase.from('walk_just_events').select('id', { head: true, count: 'exact' }).limit(1),
-  ).then(({ error }) => !error).catch(() => false)
-  return availability
+// A transient network error must not disable events for this page's lifetime.
+export async function eventsAvailable(): Promise<boolean> {
+  if (!supabase) return false
+  const { error } = await supabase.from('walk_just_events').select('id', { head: true, count: 'exact' }).limit(1)
+  if (error && !['PGRST205', '42P01'].includes(error.code)) throw error
+  return !error
 }
 
-// ---------------------------------------------------------------- 認証
+export function eventLog(action: string, error?: unknown): void {
+  if (new URLSearchParams(location.search).get('debug') !== '1') return
+  const details = error && typeof error === 'object' ? error : {}
+  const reason = 'message' in details && String(details.message).match(/^walk_just:[a-z_]+/)?.[0]
+  const code = 'code' in details && String(details.code).match(/^[A-Z0-9]{1,12}$/)?.[0]
+  console.info('[event]', __APP_BUILD_ID__, new Date().toISOString(), action, error ? reason || code || 'failed' : 'ok')
+}
+
+const ownerKey = (id: string) => 'walk-just:entry:' + id
+export function checkOwner(id: string, uid: string | null): void {
+  const owner = localStorage.getItem(ownerKey(id))
+  if (owner && owner !== uid) throw new Error('walk_just:session_changed')
+}
+
+export async function myEvents(): Promise<{event: WalkEvent; status: EntryStatus}[]> {
+  const uid = await currentUserId()
+  if (!uid) return []
+  const { data, error } = await client().from('walk_just_event_entries')
+    .select('status,event:walk_just_events!inner(*)').eq('user_id', uid)
+    .in('status', ['pending', 'approved']).is('event.ended_at', null)
+    .gt('event.ends_at', new Date().toISOString())
+  if (error) throw error
+  return (data ?? []) as unknown as {event: WalkEvent; status: EntryStatus}[]
+}
 
 /** 参加者のセッション（なければSupabase匿名ログイン）。返り値は auth.uid() */
 export async function ensureParticipantSession(): Promise<string> {
   const sb = client()
-  const { data } = await sb.auth.getSession()
+  const { data, error: sessionError } = await sb.auth.getSession()
+  if (sessionError) throw sessionError
   if (data.session?.user) return data.session.user.id
   const { data: signedIn, error } = await sb.auth.signInAnonymously()
   if (error || !signedIn.user) throw error ?? new Error('walk_just:not_authenticated')
@@ -170,7 +194,8 @@ export async function ensureParticipantSession(): Promise<string> {
 
 export async function currentUserId(): Promise<string | null> {
   if (!supabase) return null
-  const { data } = await supabase.auth.getSession()
+  const { data, error } = await supabase.auth.getSession()
+  if (error) throw error
   return data.session?.user.id ?? null
 }
 
@@ -218,9 +243,11 @@ export async function getEvent(eventId: string): Promise<WalkEvent | null> {
 /** 自分のエントリー（未ログインなら null。匿名ログインはしない） */
 export async function getMyEntry(eventId: string): Promise<EventEntry | null> {
   const uid = await currentUserId()
+  checkOwner(eventId, uid)
   if (!uid) return null
   const { data, error } = await client().from('walk_just_event_entries').select('*').eq('event_id', eventId).eq('user_id', uid).maybeSingle()
   if (error) throw error
+  if (data) localStorage.setItem(ownerKey(eventId), uid)
   return (data as EventEntry | null) ?? null
 }
 
@@ -233,20 +260,29 @@ export async function getMyResults(eventId: string): Promise<EventResult[]> {
 }
 
 export async function joinEvent(eventId: string, nickname: string, legacyAnonymousUserId: string): Promise<EventEntry> {
-  await ensureParticipantSession()
+  checkOwner(eventId, await currentUserId())
+  const uid = await ensureParticipantSession()
   const { data, error } = await client().rpc('walk_just_join_event', {
     p_event_id: eventId,
     p_nickname: nickname,
     p_legacy_anonymous_user_id: legacyAnonymousUserId,
   })
   if (error) throw error
+  if (data.user_id !== uid) throw new Error('walk_just:session_changed')
+  localStorage.setItem(ownerKey(eventId), uid)
+  eventLog('joined ' + data.status)
   return data as EventEntry
 }
 
-export async function startEventAttempt(eventId: string, mode: ChallengeMode): Promise<string> {
-  await ensureParticipantSession()
-  const { data, error } = await client().rpc('walk_just_start_event_attempt', { p_event_id: eventId, p_mode: mode })
+export async function startEventAttempt(eventId: string, mode: ChallengeMode, uid: string, requestId: string): Promise<string> {
+  checkOwner(eventId, uid)
+  if (!uid || await currentUserId() !== uid) throw new Error('walk_just:session_changed')
+  eventLog('start ' + mode)
+  const { data, error } = await client().rpc('walk_just_start_once', {
+    p_event_id: eventId, p_mode: mode, p_user_id: uid, p_request_id: requestId,
+  })
   if (error) throw error
+  if (!isEventId(data)) throw new Error('walk_just:invalid_request')
   return data as string
 }
 

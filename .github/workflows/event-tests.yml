@@ -1,0 +1,44 @@
+name: Event regression tests
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  events:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test
+        ports: ['54329:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 54329
+      PGUSER: postgres
+      PGPASSWORD: local-test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+      - run: bash supabase/tests/run_db_tests.sh
+      - name: Install test tools
+        run: |
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz -o /tmp/rest.tar.xz
+          echo 'b71a3d14938c9539d04080d14ecfb21bf2ee010feb8f20261abd38eabcaf2fac  /tmp/rest.tar.xz' | sha256sum -c -
+          tar xf /tmp/rest.tar.xz -C /tmp postgrest
+          npm install --prefix /tmp/pw playwright@1.56.1
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
+      - name: Run Chromium against local PostgREST
+        run: |
+          export POSTGREST_BIN=/tmp/postgrest NODE_PATH=/tmp/pw/node_modules
+          export CHROMIUM_PATH=$(node -p "require('playwright').chromium.executablePath()")
+          bash tests/e2e/setup-local.sh
+          node tests/e2e/events.e2e.cjs || { tail -n 30 /tmp/walk-just-e2e/{postgrest,local-supabase,preview}.log; exit 1; }

@@ -128,6 +128,18 @@ select wjt.ok('ニックネームは前後空白を除去',
 select wjt.ok('再エントリーは重複せずニックネーム更新',
   (public.walk_just_join_event('e1000000-0000-4000-8000-000000000001', 'ユーザー1改')).nickname = 'ユーザー1改'
   and (select count(*) from public.walk_just_event_entries) = 1);
+select wjt.ok('匿名未認証では再送対応の開始関数を実行できない',
+  not has_function_privilege('anon', 'public.walk_just_start_once(uuid,text,uuid,uuid)', 'execute'));
+select wjt.throws('開始時に別セッションを拒否',
+  $q$select public.walk_just_start_once('e1000000-0000-4000-8000-000000000001','time',gen_random_uuid(),gen_random_uuid())$q$, 'session_changed');
+select wjt.throws('開始前の再送対応RPCも開始を拒否',
+  $q$select public.walk_just_start_once('e3000000-0000-4000-8000-000000000003','steps',gen_random_uuid(),auth.uid())$q$, 'event_not_started');
+select gen_random_uuid() as request_id \gset
+select public.walk_just_start_once('e1000000-0000-4000-8000-000000000001','time',:'request_id',auth.uid()) as first_start \gset
+select wjt.ok('同じ開始要求には同じ挑戦IDを返す',
+  public.walk_just_start_once('e1000000-0000-4000-8000-000000000001','time',:'request_id',auth.uid()) = :'first_start');
+select wjt.throws('種目を変えて開始要求を流用できない',
+  format('select public.walk_just_start_once(%L,%L,%L,auth.uid())','e1000000-0000-4000-8000-000000000001','steps',:'request_id'), 'invalid_request');
 select wjt.throws('21文字のニックネームは不可',
   $q$select public.walk_just_join_event('e1000000-0000-4000-8000-000000000001', repeat('あ', 21))$q$, 'invalid_nickname');
 select wjt.throws('締切後はエントリー不可',

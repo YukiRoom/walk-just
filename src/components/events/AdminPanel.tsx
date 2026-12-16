@@ -74,9 +74,9 @@ function draftToInput(draft: Draft): EventInput | string {
   const timeSeconds = Number(draft.timeMin) * 60 + Number(draft.timeSec)
   const stepsDistance = Math.round(Number(draft.stepsDistanceKm) * 1000)
   const steps = Number(draft.steps)
-  if (useTime && (!Number.isFinite(timeDistance) || timeDistance < 100 || timeDistance > 100000)) return 'TIMEの目標距離は0.1〜100kmで入力してください。'
-  if (useTime && (!Number.isInteger(timeSeconds) || timeSeconds < 1 || timeSeconds > 86400 || Number(draft.timeSec) > 59)) return 'TIMEの目標タイムを正しく入力してください。'
-  if (useSteps && (!Number.isFinite(stepsDistance) || stepsDistance < 100 || stepsDistance > 100000)) return 'STEPの目標距離は0.1〜100kmで入力してください。'
+  if (useTime && (Number(draft.timeDistanceKm) !== timeDistance / 1000 || !Number.isFinite(timeDistance) || timeDistance < 100 || timeDistance > 100000)) return 'TIMEの目標距離は0.1〜100kmの範囲で1m単位で入力してください。'
+  if (useTime && (!Number.isInteger(Number(draft.timeMin)) || Number(draft.timeMin) < 0 || Number(draft.timeSec) < 0 || !Number.isInteger(timeSeconds) || timeSeconds < 1 || timeSeconds > 86400 || Number(draft.timeSec) > 59)) return 'TIMEの目標タイムを正しく入力してください。'
+  if (useSteps && (Number(draft.stepsDistanceKm) !== stepsDistance / 1000 || !Number.isFinite(stepsDistance) || stepsDistance < 100 || stepsDistance > 100000)) return 'STEPの目標距離は0.1〜100kmの範囲で1m単位で入力してください。'
   if (useSteps && (!Number.isInteger(steps) || steps < 1 || steps > 1000000)) return 'STEPの目標歩数を正しく入力してください。'
   return {
     name, description: draft.description.trim(),
@@ -146,17 +146,17 @@ function EventForm({ initial, submitLabel, onSubmit, onCancel }: { initial: Draf
       </select></label>
       {fixed && draft.modes !== 'steps' && (
         <fieldset className="target-fieldset"><legend>TIME の統一目標</legend>
-          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" step="0.1" value={draft.timeDistanceKm} onChange={(event) => set('timeDistanceKm', event.target.value)} /></label>
+          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" max="100" step="0.001" value={draft.timeDistanceKm} onChange={(event) => set('timeDistanceKm', event.target.value)} /></label>
           <div className="row">
-            <label className="grow">分<input type="number" inputMode="numeric" min="0" value={draft.timeMin} onChange={(event) => set('timeMin', event.target.value)} /></label>
+            <label className="grow">分<input type="number" inputMode="numeric" min="0" max="1440" value={draft.timeMin} onChange={(event) => set('timeMin', event.target.value)} /></label>
             <label className="grow">秒<input type="number" inputMode="numeric" min="0" max="59" value={draft.timeSec} onChange={(event) => set('timeSec', event.target.value)} /></label>
           </div>
         </fieldset>
       )}
       {fixed && draft.modes !== 'time' && (
         <fieldset className="target-fieldset"><legend>STEP の統一目標</legend>
-          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" step="0.1" value={draft.stepsDistanceKm} onChange={(event) => set('stepsDistanceKm', event.target.value)} /></label>
-          <label>目標歩数<input type="number" inputMode="numeric" min="1" value={draft.steps} onChange={(event) => set('steps', event.target.value)} /></label>
+          <label>目標距離（km）<input type="number" inputMode="decimal" min="0.1" max="100" step="0.001" value={draft.stepsDistanceKm} onChange={(event) => set('stepsDistanceKm', event.target.value)} /></label>
+          <label>目標歩数<input type="number" inputMode="numeric" min="1" max="1000000" value={draft.steps} onChange={(event) => set('steps', event.target.value)} /></label>
         </fieldset>
       )}
       <label>ランキング公開<select value={draft.rankingVisibility} onChange={(event) => set('rankingVisibility', event.target.value as Draft['rankingVisibility'])}>
