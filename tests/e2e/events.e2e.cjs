@@ -75,10 +75,12 @@ async function createEvent(page, options) {
 async function walkChallenge(page, { backdate = true } = {}) {
   await page.getByRole('button', { name: 'START' }).click()
   await page.getByText('GPS準備中…').waitFor()
+  if (await page.locator('.event-banner').count() !== 1) throw new Error('missing event name during preparation')
   if (backdate) sql(`update public.walk_just_event_attempts set started_at = now() - interval '10 minutes' where submitted_at is null and started_at > now() - interval '1 minute'`)
   for (let i = 0; i < 3; i++) await page.evaluate(() => window.__emit(35, 139.7, Date.now()))
   await page.getByRole('button', { name: '計測スタート' }).click()
   await page.getByText('チャレンジ中').waitFor()
+  if (await page.locator('.event-banner').count() !== 1) throw new Error('missing event name during tracking')
   const t0 = await page.evaluate(() => Date.now())
   for (let i = 1; i <= 11; i++) await page.evaluate(([lat, ts]) => window.__emit(lat, 139.7, ts), [35 + i * 10 * M, t0 + i * 7000])
 }
@@ -148,6 +150,7 @@ async function participantToken(page) {
   check('イベント名を表示', (await p1.locator('.event-banner').innerText()).includes('春のJUSTウォーク'))
   await walkChallenge(p1)
   await p1.getByText('チャレンジ結果').waitFor({ timeout: 10000 })
+  check('結果にもイベント名を表示', (await p1.locator('.event-banner').innerText()).includes('春のJUSTウォーク'))
   const p1Time = sql(`select actual_value || ':' || error_value from public.walk_just_event_results where user_id = '${p1Uid}' and mode = 'time'`)
   check(`TIME記録をサーバーで保存・誤差をサーバー計算 (${p1Time})`, p1Time === '70:0')
   await p1.getByRole('button', { name: 'イベントランキングを見る' }).click()
@@ -244,6 +247,11 @@ async function participantToken(page) {
   await p2.getByLabel('分').fill('1')
   await p2.getByLabel('秒').fill('0')
   const startPath = '**/rest/v1/rpc/walk_just_start_once'
+  await p2.route(startPath, route => route.fulfill({ status: 200, contentType: 'application/json', body: 'null' }), { times: 1 })
+  await p2.getByRole('button', {name: 'START'}).click()
+  await p2.getByText(/挑戦を確認できません/).waitFor()
+  check('開始IDがないときは計測も通常保存も開始しない',
+    await p2.getByText('GPS準備中…').count() === 0 && Number(sql('select count(*) from public.challenge_results')) === normalResultsBefore)
   await p2.route(startPath, async route => {
     await route.fetch()
     await route.abort('failed')

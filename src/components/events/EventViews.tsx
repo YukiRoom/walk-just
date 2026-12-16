@@ -45,7 +45,8 @@ export function EventRules({ event }: { event: WalkEvent }) {
 // Clock boundaries must update even when the network is offline.
 function useRefresh(load: () => Promise<void>, boundaries: string[], poll = 0) {
   const [, tick] = useState(0)
-  const next = boundaries.map(Date.parse).filter(t => t > Date.now()).sort((a, b) => a - b)[0]
+  const now = Date.now()
+  const next = boundaries.map(Date.parse).filter(t => t > now).sort((a, b) => a - b)[0]
   useEffect(() => {
     if (!next) return
     const timer = window.setTimeout(() => {
@@ -60,16 +61,20 @@ function useRefresh(load: () => Promise<void>, boundaries: string[], poll = 0) {
       if (!document.hidden) { tick(n => n + 1); void load() }
     }
     refresh()
-    const timer = poll ? window.setInterval(refresh, poll) : undefined
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('pageshow', refresh)
     window.addEventListener('online', refresh)
     return () => {
-      clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
       window.removeEventListener('pageshow', refresh)
       window.removeEventListener('online', refresh)
     }
+  }, [load])
+
+  useEffect(() => {
+    if (!poll) return
+    const timer = window.setInterval(() => { if (!document.hidden) void load() }, poll)
+    return () => clearInterval(timer)
   }, [load, poll])
 }
 
@@ -179,6 +184,10 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
     } catch (error) {
       if (id !== generation.current) return
       eventLog('refresh', error)
+      if (error instanceof Error && error.message === 'walk_just:session_changed') {
+        setEntry(null)
+        setResults([])
+      }
       setEvent(current => current ?? null)
       setRefreshError(eventErrorMessage(error))
     }
@@ -215,7 +224,7 @@ export function EventDetail({ eventId, nickname, anonymousUserId, onChallenge, o
   }
 
   const phase = eventPhase(event)
-  const entryOpen = phase !== 'ended' && Date.now() < Date.parse(event.entry_deadline)
+  const entryOpen = phase !== 'ended' && Date.now() <= Date.parse(event.entry_deadline)
 
   return (
     <section className="panel event-detail">

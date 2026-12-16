@@ -158,9 +158,10 @@ export async function eventsAvailable(): Promise<boolean> {
 
 export function eventLog(action: string, error?: unknown): void {
   if (new URLSearchParams(location.search).get('debug') !== '1') return
-  const code = error instanceof Error ? error.message.match(/^walk_just:[a-z_]+/)?.[0]
-    : error && typeof error === 'object' && 'code' in error ? String(error.code).match(/^[A-Z0-9]{1,12}$/)?.[0] : null
-  console.info('[event]', new Date().toISOString(), action, error ? code || 'failed' : 'ok')
+  const details = error && typeof error === 'object' ? error : {}
+  const reason = 'message' in details && String(details.message).match(/^walk_just:[a-z_]+/)?.[0]
+  const code = 'code' in details && String(details.code).match(/^[A-Z0-9]{1,12}$/)?.[0]
+  console.info('[event]', __APP_BUILD_ID__, new Date().toISOString(), action, error ? reason || code || 'failed' : 'ok')
 }
 
 const ownerKey = (id: string) => 'walk-just:entry:' + id
@@ -269,6 +270,7 @@ export async function joinEvent(eventId: string, nickname: string, legacyAnonymo
   if (error) throw error
   if (data.user_id !== uid) throw new Error('walk_just:session_changed')
   localStorage.setItem(ownerKey(eventId), uid)
+  eventLog('joined ' + data.status)
   return data as EventEntry
 }
 
