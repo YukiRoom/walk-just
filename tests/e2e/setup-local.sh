@@ -39,9 +39,10 @@ echo $! > "$OUT/local-supabase.pid"
 ANON_KEY=$(JWT_SECRET="$JWT_SECRET" node -e "import('./tests/e2e/local-supabase-jwt.mjs').then(m => console.log(m.anonKey()))")
 VITE_SUPABASE_URL=http://127.0.0.1:54321 VITE_SUPABASE_ANON_KEY="$ANON_KEY" \
   npx vite build --configLoader runner --outDir "$OUT/dist" > "$OUT/build.log" 2>&1
-npx vite preview --configLoader runner --port 4180 --strictPort --outDir "$OUT/dist" > "$OUT/preview.log" 2>&1 &
+npx vite preview --host 127.0.0.1 --configLoader runner --port 4180 --strictPort --outDir "$OUT/dist" > "$OUT/preview.log" 2>&1 &
 echo $! > "$OUT/preview.pid"
 for url in http://127.0.0.1:54322/ http://127.0.0.1:4180/; do
   for _ in $(seq 1 50); do curl -s -o /dev/null "$url" && break; sleep 0.2; done
+  curl -sS -o /dev/null "$url" || { cat "$OUT/preview.log" "$OUT/postgrest.log"; exit 1; }
 done
 echo "ready: app http://127.0.0.1:4180  supabase http://127.0.0.1:54321  logs $OUT"
