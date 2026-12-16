@@ -287,9 +287,11 @@ async function participantToken(page) {
   check('終了後はエントリー不可', true)
 
   const connectivity = await newPage(browser, '接続確認')
-  await connectivity.route('**/rest/v1/walk_just_events**', route => route.abort('failed'), {times: 1})
+  const availabilityPath = '**/rest/v1/walk_just_events**'
+  await connectivity.route(availabilityPath, route => route.abort('failed'))
   await connectivity.goto(APP)
   await connectivity.getByText('イベントを再取得').waitFor()
+  await connectivity.unroute(availabilityPath)
   await connectivity.evaluate(() => window.dispatchEvent(new Event('online')))
   await connectivity.getByRole('button', {name: /イベントに参加する/}).waitFor()
   check('一時障害の解消後にイベントを再取得', true)
