@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci && npm run build
+      - run: npm ci && npm run build && npm run test:gps
       - run: bash supabase/tests/run_db_tests.sh
       - name: Install test tools
         run: |
@@ -42,3 +42,4 @@ jobs:
           export CHROMIUM_PATH=$(node -p "require('playwright').chromium.executablePath()")
           bash tests/e2e/setup-local.sh
           node tests/e2e/events.e2e.cjs || { tail -n 30 /tmp/walk-just-e2e/{postgrest,local-supabase,preview}.log; exit 1; }
+          node tests/e2e/gps.e2e.cjs

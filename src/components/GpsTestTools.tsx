@@ -2,8 +2,9 @@ import { useState } from 'react'
 import type { GpsDebugInfo } from '../hooks/useWalkTracker'
 import type { WakeLockInfo } from '../hooks/useScreenWakeLock'
 import { isStandalone } from '../lib/platform'
-import { gpsTestLogsToCsv, readGpsTestLogs, saveGpsTestLog, type GpsTestLog } from '../lib/gpsTestLogs'
+import { gpsTraceToCsv, gpsTestLogsToCsv, readGpsTestLogs, saveGpsTestLog, type GpsTestLog } from '../lib/gpsTestLogs'
 import type { ChallengeMode } from '../types'
+import { qualitySummary } from '../lib/gpsDiagnostics'
 
 type Props = {
   mode: ChallengeMode
@@ -92,16 +93,35 @@ export function GpsTestTools({ mode, targetDistanceM, measuredDistanceM, elapsed
       wakeLockState: wakeLock?.state ?? null,
       wakeLockAcquireCount: wakeLock?.acquireCount ?? null,
       wakeLockReleaseCount: wakeLock?.releaseCount ?? null,
+      quality: qualitySummary(debugInfo.quality),
+      buildId: __APP_BUILD_ID__,
       referenceDistanceM,
       goalErrorM,
       deviceMemo: draft.deviceMemo.trim(),
       screenLockUsed: draft.screenLockUsed,
       comment: draft.comment.trim(),
     }
-    setLogs(saveGpsTestLog(log))
+    try {
+      setLogs(saveGpsTestLog(log))
+    } catch {
+      setNotice('端末に保存できませんでした。受信詳細CSVを出力して保管してください。')
+      return
+    }
     setDraft(EMPTY_DRAFT)
     setFormOpen(false)
     setNotice('テストログを保存しました。')
+  }
+
+  function downloadTrace() {
+    const csv = gpsTraceToCsv(debugInfo.quality.trace, __APP_BUILD_ID__, debugInfo.quality.traceDropped)
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `walk-just-gps-fixes-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`
+    document.body.append(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
   }
 
   const csvHref = logs.length > 0 ? `data:text/csv;charset=utf-8,${encodeURIComponent(gpsTestLogsToCsv(logs))}` : null
@@ -114,6 +134,9 @@ export function GpsTestTools({ mode, targetDistanceM, measuredDistanceM, elapsed
         <button type="button" onClick={() => setHistoryOpen((open) => !open)}>過去ログ ({logs.length})</button>
         {csvHref ? <a href={csvHref} download={csvFilename}>CSV出力</a> : <button type="button" disabled>CSV出力</button>}
       </div>
+
+      <button type="button" disabled={debugInfo.quality.trace.length === 0} onClick={downloadTrace}>受信詳細CSV（今回）</button>
+      <p className="note">受信詳細は今回の計測のみ・最大4,000件。画面を離れる前に出力してください。{debugInfo.quality.traceDropped > 0 && ` 古い${debugInfo.quality.traceDropped}件は省略されています。`}</p>
 
       {notice && <p className="gps-test-notice" role="status">{notice}</p>}
 
@@ -136,6 +159,7 @@ export function GpsTestTools({ mode, targetDistanceM, measuredDistanceM, elapsed
               <span>計測 {log.measuredDistanceM.toFixed(1)}m / 目標 {log.targetDistanceM.toFixed(1)}m</span>
               <span>accuracy 平均 {log.averageAccuracyM?.toFixed(1) ?? '—'}m · 採用/除外 {log.acceptedGpsPoints}/{log.rejectedGpsPoints}</span>
               {log.wakeLockState != null && <span>WakeLock {log.wakeLockSupported ? '対応' : '非対応'} · {log.wakeLockState} · 取得/解除 {log.wakeLockAcquireCount ?? 0}/{log.wakeLockReleaseCount ?? 0} · 表示変化 {log.visibilityChangesCount}</span>}
+              {log.quality && <span>{log.buildId ?? '—'} · {log.quality.algorithm} · 受信間隔 平均 {log.quality.averageIntervalMs === null ? '—' : (log.quality.averageIntervalMs / 1000).toFixed(1)}秒 · 再起点 {log.quality.recoveryCount}回</span>}
               <span>基準距離 {log.referenceDistanceM?.toFixed(1) ?? '—'}m · ゴール誤差 {log.goalErrorM?.toFixed(1) ?? '—'}m</span>
               {(log.deviceMemo || log.comment) && <small>{[log.deviceMemo, log.comment].filter(Boolean).join(' / ')}</small>}
             </article>

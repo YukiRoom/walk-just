@@ -71,18 +71,21 @@ async function createEvent(page, options) {
   return new URL(url).searchParams.get('event')
 }
 
-/** START → (サーバーで挑戦開始) → 開始時刻を過去にずらす → GPS準備 → 100m歩く（7秒/10m） */
+/** START → (サーバーで挑戦開始) → 開始時刻を過去にずらす → GPS準備 → 100m歩く（7秒/10m）。確認・平滑化用に後続fixも送る。 */
 async function walkChallenge(page, { backdate = true } = {}) {
   await page.getByRole('button', { name: 'START' }).click()
   await page.getByText('GPS準備中…').waitFor()
   if (await page.locator('.event-banner').count() !== 1) throw new Error('missing event name during preparation')
   if (backdate) sql(`update public.walk_just_event_attempts set started_at = now() - interval '10 minutes' where submitted_at is null and started_at > now() - interval '1 minute'`)
-  for (let i = 0; i < 3; i++) await page.evaluate(() => window.__emit(35, 139.7, Date.now()))
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => window.__emit(35, 139.7, Date.now()))
+    await page.waitForTimeout(20)
+  }
   await page.getByRole('button', { name: '計測スタート' }).click()
   await page.getByText('チャレンジ中').waitFor()
   if (await page.locator('.event-banner').count() !== 1) throw new Error('missing event name during tracking')
   const t0 = await page.evaluate(() => Date.now())
-  for (let i = 1; i <= 11; i++) await page.evaluate(([lat, ts]) => window.__emit(lat, 139.7, ts), [35 + i * 10 * M, t0 + i * 7000])
+  for (let i = 1; i <= 13; i++) await page.evaluate(([lat, ts]) => window.__emit(lat, 139.7, ts), [35 + i * 10 * M, t0 + i * 7000])
 }
 
 async function participantToken(page) {
@@ -374,10 +377,13 @@ async function participantToken(page) {
   check('通常モードの目標は自由に設定できる', await legacy.getByLabel('目標距離（km）').isEnabled())
   await legacy.getByLabel('目標距離（km）').fill('0.1')
   await legacy.getByRole('button', { name: 'START' }).click()
-  for (let i = 0; i < 3; i++) await legacy.evaluate(() => window.__emit(35, 139.7, Date.now()))
+  for (let i = 0; i < 3; i++) {
+    await legacy.evaluate(() => window.__emit(35, 139.7, Date.now()))
+    await legacy.waitForTimeout(20)
+  }
   await legacy.getByRole('button', { name: '計測スタート' }).click()
   const t0 = await legacy.evaluate(() => Date.now())
-  for (let i = 1; i <= 11; i++) await legacy.evaluate(([lat, ts]) => window.__emit(lat, 139.7, ts), [35 + i * 10 * M, t0 + i * 7000])
+  for (let i = 1; i <= 13; i++) await legacy.evaluate(([lat, ts]) => window.__emit(lat, 139.7, ts), [35 + i * 10 * M, t0 + i * 7000])
   await legacy.getByText('チャレンジ結果').waitFor({ timeout: 10000 })
   await legacy.getByRole('button', { name: 'ランキングを見る' }).click()
   await legacy.locator('.ranking-list li').first().waitFor()
