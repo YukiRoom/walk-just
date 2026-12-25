@@ -55,7 +55,14 @@ function GpsDebugPanel({ info, wakeLock, elapsedMs }: { info: GpsDebugInfo; wake
         <div><dt>開始時accuracy</dt><dd>{value(info.startAccuracyM, 1, ' m')}</dd></div>
         <div><dt>BG回数/時間</dt><dd>{info.backgroundCount} / {(info.backgroundTotalMs / 1000).toFixed(1)} s</dd></div>
         <div><dt>補完 回数/距離</dt><dd>{info.bridgeCount} / {info.bridgedDistanceM.toFixed(1)} m{info.bridgeRejectedCount > 0 ? `（不採用 ${info.bridgeRejectedCount}）` : ''}</dd></div>
-        <div><dt>最新補完</dt><dd>{info.lastBridgeM === null ? '—' : `${info.lastBridgeM.toFixed(1)} m / ${((info.lastBridgeGapMs ?? 0) / 1000).toFixed(1)} s`}</dd></div>
+        <div><dt>計測方式</dt><dd>{info.quality.algorithm}</dd></div>
+        <div><dt>受信間隔 最新/平均/最大</dt><dd>{value(info.quality.lastIntervalMs === null ? null : info.quality.lastIntervalMs / 1000, 1)} / {value(info.quality.averageIntervalMs === null ? null : info.quality.averageIntervalMs / 1000, 1)} / {value(info.quality.maxIntervalMs === null ? null : info.quality.maxIntervalMs / 1000, 1)} s</dd></div>
+        <div><dt>最新判定</dt><dd>{info.quality.lastReason ?? '—'}</dd></div>
+        <div><dt>連続非加算 / 最大</dt><dd>{info.quality.consecutiveRejected} / {info.quality.maxConsecutiveRejected}</dd></div>
+        <div><dt>判定内訳</dt><dd>{Object.entries(info.quality.reasonCounts).map(([reason, count]) => `${reason}: ${count}`).join(' / ') || '—'}</dd></div>
+        <div><dt>再起点 / 欠測時間</dt><dd>{info.quality.recoveryCount} / {(info.quality.omittedGapMs / 1000).toFixed(1)} s</dd></div>
+        <div><dt>除外区間の直線変位（参考）</dt><dd>{info.quality.omittedDisplacementM.toFixed(1)} m（加算なし）</dd></div>
+        <div><dt>最新の欠測</dt><dd>{info.lastBridgeM === null ? '—' : `${info.lastBridgeM.toFixed(1)} m / ${((info.lastBridgeGapMs ?? 0) / 1000).toFixed(1)} s`}</dd></div>
         <div><dt>一時GPSエラー</dt><dd>{info.softErrorCount}</dd></div>
         <div><dt>WakeLock対応</dt><dd>{wakeLock.supported ? 'あり' : 'なし'}</dd></div>
         <div><dt>WakeLock状態</dt><dd>{WAKE_LOCK_STATE_LABEL[wakeLock.state]}</dd></div>
@@ -93,7 +100,8 @@ export function TrackingDisplay({ mode, distanceM, targetDistanceM, elapsedMs, e
           <p>{readiness.ready
             ? 'スタート地点で「計測スタート」を押してから歩き始めてください。タイマーはここから始まります。'
             : 'スタート地点で立ち止まったままお待ちください。GPSの位置が安定すると「準備OK」になります。'}</p>
-          <button className="primary" disabled={!readiness.ready} onClick={onBegin}>計測スタート</button>
+          {signal.warning && <p className="screen-warning" role="status">{signal.warning}</p>}
+          <button className="primary" disabled={!readiness.ready || !readiness.canStart} onClick={onBegin}>計測スタート</button>
           {!readiness.ready && readiness.canStart && readiness.fixes >= 3 && (
             <button className="text-button gps-prepare-force" onClick={onBegin}>精度が安定しないまま開始する</button>
           )}
@@ -107,15 +115,16 @@ export function TrackingDisplay({ mode, distanceM, targetDistanceM, elapsedMs, e
             <strong>距離とタイムはゴールまでヒミツ！</strong>
             <small>目標 {(targetDistanceM / 1000).toFixed(2)} km に着くと自動でゴールします</small>
           </div>
-          <div className={`gps-signal${signal.resuming ? ' resuming' : signalStale ? ' stale' : ''}`} role="status">
+          <div className={`gps-signal${signal.resuming ? ' resuming' : signalStale || signal.warning ? ' stale' : ''}`} role="status">
             <i aria-hidden="true" />
             <span>{signal.resuming
               ? 'GPSの位置を再確認しています…'
               : signalStale
-                ? (signal.warning ?? 'GPSを受信できていません。空が開けた場所で歩き続けてください。')
-                : 'GPS受信中'}</span>
+                ? 'GPSを受信できていません。空が開けた場所で位置を確認してください。'
+                : signal.warning ?? 'GPS受信中'}</span>
           </div>
-          <p className="background-note">📷 写真撮影などで他のアプリに切り替えてもチャレンジは続きます。切り替え中や画面ロック中はGPSが止まるため、戻ったときに離れた地点から戻った地点までを直線距離で補完します。</p>
+          {signal.interrupted && <p className="screen-warning" role="status">一部のGPS区間を計測できませんでした。未取得の移動は加算していないため、記録に誤差が出る場合があります。</p>}
+          <p className="background-note">📷 他のアプリへの切り替えや画面ロック中はGPSが止まる場合があります。歩くときはこの画面を開いたままにしてください。</p>
         </>
       )}
       {finished ? null : wakeLockUnavailable ? (

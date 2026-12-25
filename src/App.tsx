@@ -448,6 +448,7 @@ export default function App() {
 
       {screen === 'steps-entry' && (
         <section className="panel"><div className="eyebrow">GOAL!</div><h2>何歩で歩きましたか？</h2><p>目標：{targetSteps.toLocaleString()}歩</p>
+          {tracker.signal.interrupted && <p className="screen-warning">一部のGPS区間を計測できなかったため、記録に誤差が出る場合があります。</p>}
           <input className="big-input" type="number" inputMode="numeric" min="1" max={challengeEvent ? 1000000 : undefined} step="1" placeholder="実際の歩数" value={actualSteps} disabled={!!unsent || busy} onChange={(event) => setActualSteps(event.target.value)} />
           {message && <p className="error" role="alert">{message}</p>}
           <button className="primary" disabled={busy} onClick={() => void commitStepsResult()}>{busy ? '保存中…' : unsent ? 'もう一度保存する' : '記録する'}</button>
@@ -460,6 +461,7 @@ export default function App() {
           <div className="result-score"><span>誤差</span><strong>{lastResult.errorValue}{lastResult.mode === 'time' ? '秒' : '歩'}</strong></div>
           <div className="distance-result">目標距離 {(lastResult.targetDistanceM / 1000).toFixed(2)}km</div>
           <div className="result-grid"><div><span>目標</span><strong>{lastResult.mode === 'time' ? formatTime(lastResult.targetValue * 1000) : `${lastResult.targetValue.toLocaleString()}歩`}</strong></div><div><span>実績</span><strong>{lastResult.mode === 'time' ? formatTime(lastResult.actualValue * 1000) : `${lastResult.actualValue.toLocaleString()}歩`}</strong></div></div>
+          {tracker.signal.interrupted && <p className="screen-warning">一部のGPS区間を計測できなかったため、記録に誤差が出る場合があります。</p>}
           {lastResult.eventId && challengeEvent ? (
             <><button className="primary" onClick={() => void openEventRanking(challengeEvent)}>イベントランキングを見る</button><button className="secondary full" onClick={() => setScreen('event')}>イベントへ戻る</button></>
           ) : (
